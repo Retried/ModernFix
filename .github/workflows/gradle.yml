@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-22.04
     permissions:
       issues: write
+      contents: write
     concurrency:
       group: release-${{ github.ref }}
       cancel-in-progress: true
@@ -70,6 +71,29 @@ jobs:
       - name: Copy jar for upload without publishing
         if: steps.check_branch.outputs.is_release == 'true' && steps.check_tokens.outputs.can_publish != 'true'
         run: ./gradlew copyJarToBin
+      - name: Create GitHub release
+        if: steps.check_branch.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          MOD_VERSION=$(./gradlew properties -q | grep '^version:' | awk '{print $2}')
+          MC_VERSION=$(grep '^minecraft_version=' gradle.properties | cut -d= -f2)
+          TAG="${MOD_VERSION}"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::notice::Release $TAG already exists, skipping"
+            exit 0
+          fi
+          PREV_TAG=$(gh release list --limit 1 --json tagName -q '.[0].tagName' || true)
+          if [[ -n "$PREV_TAG" ]] && git rev-parse -q --verify "refs/tags/$PREV_TAG" > /dev/null; then
+            RANGE="$PREV_TAG..$GITHUB_SHA"
+          else
+            RANGE="$(git log -1 --format=%H -- release_line.txt)..$GITHUB_SHA"
+          fi
+          { echo "Changes:"; git log --first-parent --format='- %s' $RANGE; } > release_notes.md
+          gh release create "$TAG" bin/*.jar \
+            --target "$GITHUB_SHA" \
+            --title "ModernFix ${MOD_VERSION} for Minecraft ${MC_VERSION}" \
+            --notes-file release_notes.md
       - name: Capture mod version
         if: steps.check_tokens.outputs.can_publish == 'true'
         run: |
